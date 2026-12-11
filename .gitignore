@@ -10,7 +10,14 @@ data-live/
 *.log
 .DS_Store
 cpp/build/
+cpp/build-normal/
+cpp/build-asan/
 frontend/dist/
+tools/browser-check/node_modules/
+tools/browser-check/app.iife.js
+tools/browser-check/*.out
+tools/browser-check/*.err
+tools/browser-check/progress.log
 *.o
 *.a
 *.so

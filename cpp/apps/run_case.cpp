@@ -64,5 +64,7 @@ int main(int argc, char** argv) {
   }
   auto rep = wavecage::run_case(*opt, time_limit, kAsanBuild);
   if (format == "kv") print_kv(rep, *opt);
+  // 显式冲刷：若净化运行时在稍后截停进程，已产出的 KV 证据不致随缓冲丢失。
+  std::cout.flush();
   return rep.overall_ok ? 0 : 1;
 }

@@ -61,15 +61,15 @@ export default function App() {
   const [catalog, setCatalog] = useState({ 工况: [], 演练: [] });
   const [caseId, setCaseId] = useState("sine_safe");
   const [drillId, setDrillId] = useState("drill_stable");
-  const [last, setLast] = useState(null);
-  const [gates, setGates] = useState(null);
+  const [block, setBlock] = useState(null);
   const [exportText, setExportText] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [drillResult, setDrillResult] = useState(null);
 
-  const solve = last?.最近求解;
-  const asan = last?.最近安检;
+  const solve = block?.最近求解;
+  const asan = block?.最近安检;
+  const memGate = block?.门闩?.内存安检;
   const samples = solve?.位移抽样 || [];
   const path = useMemo(() => wavePath(samples), [samples]);
 
@@ -78,24 +78,37 @@ export default function App() {
     [catalog, caseId],
   );
 
-  const refresh = useCallback(async () => {
+  // 一切视图都按当前工况编号取数；切换工况即整轮重读，杜绝跨工况陈旧灯。
+  const refresh = useCallback(async (id) => {
     setErr("");
-    const [st, cat, lt, ex] = await Promise.all([
+    const q = encodeURIComponent(id);
+    const [st, cat, lt, ex, ar] = await Promise.all([
       api("/api/status"),
       api("/api/catalog"),
-      api("/api/last"),
-      api("/api/export"),
+      api(`/api/last?case_id=${q}`),
+      api(`/api/export?case_id=${q}`),
+      api(`/api/archives?case_id=${q}`),
     ]);
     setStatus(st);
     setCatalog(cat);
-    setLast(lt);
-    setGates(lt.门闩);
+    if (!lt.工况编号 || lt.工况编号 === id) {
+      // /api/last 已含安检档案；以 /api/archives 最新列表兜底刷新同名字段。
+      setBlock({ ...lt, 安检档案: ar.档案 || lt.安检档案 || [] });
+    }
     setExportText(ex.文本 || "");
   }, []);
 
   useEffect(() => {
-    refresh().catch((e) => setErr(String(e.message || e)));
-  }, [refresh]);
+    refresh(caseId).catch((e) => setErr(String(e.message || e)));
+  }, [refresh, caseId]);
+
+  // 动作回执必须带工况编号且与当前选中一致，否则只信重读结果。
+  const adopt = (r, id) => {
+    if (r.工况编号 && r.工况编号 !== id) {
+      return refresh(id);
+    }
+    if (r.核验) setBlock(r.核验);
+  };
 
   const runSolve = async () => {
     setBusy(true);
@@ -105,8 +118,8 @@ export default function App() {
         method: "POST",
         body: JSON.stringify({ 编号: caseId }),
       });
-      setGates(r.门闩);
-      await refresh();
+      adopt(r, caseId);
+      await refresh(caseId);
     } catch (e) {
       setErr(String(e.message || e));
     } finally {
@@ -122,8 +135,8 @@ export default function App() {
         method: "POST",
         body: JSON.stringify({ 编号: caseId }),
       });
-      setGates(r.门闩);
-      await refresh();
+      adopt(r, caseId);
+      await refresh(caseId);
     } catch (e) {
       setErr(String(e.message || e));
     } finally {
@@ -140,8 +153,10 @@ export default function App() {
         body: JSON.stringify({ 编号: drillId }),
       });
       setDrillResult(r);
-      setGates(r.门闩);
-      await refresh();
+      // 演练作用在其自身工况；若与当前选中不同，弦册整轮切到演练工况。
+      if (r.工况编号) setCaseId(r.工况编号);
+      adopt(r, r.工况编号);
+      await refresh(r.工况编号);
     } catch (e) {
       setErr(String(e.message || e));
     } finally {
@@ -149,7 +164,7 @@ export default function App() {
     }
   };
 
-  const g = gates || {};
+  const g = block?.门闩 || {};
   const cflRatio = solve?.稳定比 != null ? Math.min(1, Number(solve.稳定比) / 1.2) : 0;
   const driftRatio =
     solve?.能量漂移 != null ? Math.min(1, 1 - Math.min(1, Number(solve.能量漂移) * 8)) : 0;
@@ -157,6 +172,11 @@ export default function App() {
     solve?.最大对照误差 != null
       ? Math.min(1, 1 - Math.min(1, Number(solve.最大对照误差) * 40))
       : 0;
+
+  const memOk = memGate?.已安检 ? memGate.实际 === "净" : null;
+  const archives = block?.安检档案 || [];
+  const redArchives = archives.filter((e) => e.裁决 === "红");
+  const cleanArchives = archives.filter((e) => e.裁决 === "净");
 
   return (
     <div className="lab">
@@ -191,7 +211,7 @@ export default function App() {
           <button type="button" className="ghost" disabled={busy} onClick={runAsan}>
             净化安检
           </button>
-          <button type="button" className="ghost" disabled={busy} onClick={() => refresh()}>
+          <button type="button" className="ghost" disabled={busy} onClick={() => refresh(caseId)}>
             重读弦况
           </button>
         </div>
@@ -210,6 +230,10 @@ export default function App() {
           <div>
             <h2>{currentCase?.标题 || "未选工况"}</h2>
             <p>{currentCase?.说明 || "从左侧弦册点选一条弦。"}</p>
+            <span className="id-chip">
+              工况编号 {block?.工况编号 || caseId}
+              {block?.工况编号 && block.工况编号 !== caseId ? "（与弦册不符，以回执为准重读）" : ""}
+            </span>
           </div>
           <div className="bench-actions">
             <button
@@ -217,7 +241,7 @@ export default function App() {
               className="ghost"
               disabled={busy}
               onClick={async () => {
-                const ex = await api("/api/export");
+                const ex = await api(`/api/export?case_id=${encodeURIComponent(caseId)}`);
                 setExportText(ex.文本 || "");
               }}
             >
@@ -256,7 +280,7 @@ export default function App() {
       </main>
 
       <aside className="gates">
-        <h3>闸列</h3>
+        <h3>闸列 · {block?.工况编号 || caseId}</h3>
         <Meter
           title="稳定比"
           value={solve?.稳定比 != null ? Number(solve.稳定比).toFixed(4) : null}
@@ -277,9 +301,9 @@ export default function App() {
         />
         <Meter
           title="内存安检"
-          value={asan ? (asan.安检净 ? "净" : "红") : null}
-          ok={asan ? !!asan.安检净 : null}
-          ratio={asan ? (asan.安检净 ? 1 : 0.25) : 0}
+          value={memGate ? memGate.实际 : null}
+          ok={memOk}
+          ratio={memOk == null ? 0 : memOk ? 1 : 0.25}
         />
         <Meter
           title="求解耗时"
@@ -291,8 +315,32 @@ export default function App() {
           ok={g.求解耗时 ? !!g.求解耗时.通过 : solve ? !!solve.耗时通过 : null}
           ratio={solve ? 0.7 : 0}
         />
-        <div className="note" style={{ background: "transparent", color: "#93a0b8", borderColor: "#3a7a5c" }}>
-          {asan?.安检说明 || "安检未跑。闸列与弦床同轮对照。"}
+        <div className="note gate-note">
+          {memGate?.已安检
+            ? asan?.安检说明 || "安检已跑。"
+            : "安检未跑：稳定比/对照亮绿不构成安检合格。闸列与弦床同轮同工况对照。"}
+        </div>
+
+        <div className="archive-box">
+          <h4>安检档案（{archives.length}）</h4>
+          {archives.length ? (
+            <ul>
+              {archives.slice(-6).map((e) => (
+                <li key={e.时间戳} className={e.裁决 === "红" ? "bad" : "ok"}>
+                  <b>{e.裁决}</b>
+                  <span>{e.时间戳}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="gate-note">本工况尚无净化安检档案。</p>
+          )}
+          {redArchives.length ? (
+            <p className="mark-bad">红态留痕：越界仍报净（已拒绝漏判并归档）</p>
+          ) : null}
+          {cleanArchives.length ? (
+            <p className="mark-ok">绿态留痕：越界诚实红、安全弦净</p>
+          ) : null}
         </div>
       </aside>
 
@@ -319,7 +367,8 @@ export default function App() {
           {drillResult ? (
             <>
               <p className="note" style={{ marginTop: "0.5rem" }}>
-                「{drillResult.演练?.标题}」{drillResult.演练通过 ? "通过" : "未过"}
+                「{drillResult.演练?.标题}」工况 {drillResult.工况编号} ·{" "}
+                {drillResult.演练通过 ? "通过" : "未过"}
               </p>
               <ul className="checks">
                 {(drillResult.核对 || []).map((k) => (
@@ -328,11 +377,17 @@ export default function App() {
                   </li>
                 ))}
               </ul>
+              {drillResult.安检 ? (
+                <p className={drillResult.安检.安检净 ? "mark-ok" : "mark-bad"}>
+                  当轮内存安检：{drillResult.安检.安检净 ? "净" : "红"} ·{" "}
+                  {drillResult.安检.安检说明}
+                </p>
+              ) : null}
             </>
           ) : null}
         </section>
         <section>
-          <h3>弦况摘要</h3>
+          <h3>弦况摘要 · {block?.工况编号 || caseId}</h3>
           <pre>{exportText || "摘要空。求解或写出后显示纯文本行。"}</pre>
         </section>
       </footer>
